@@ -19,9 +19,10 @@ def check(label, cond, detail=""):
 
 def main():
     ok = True
-    print("[1] 导入四个应用主模块")
+    print("[1] 导入各应用主模块")
     entries = [("flower_bloom", "flower_app.py"), ("hand_paint", "paint_app.py"),
-               ("hand_3d", "main.py"), ("christmas_tree", "main.py")]
+               ("hand_3d", "main.py"), ("christmas_tree", "main.py"),
+               ("memory_gallery", "main.py")]
     for sub, fname in entries:
         src = ROOT / "projects" / sub / fname
         if not src.exists():
@@ -30,7 +31,8 @@ def main():
         # 两个项目里都有 detector.py / rules.py / particles.py，逐个导入前先清干净，
         # 否则后一个会拿到前一个的同名模块
         for k in ("detector", "rules", "particles", "scene", "renderer", "audio",
-                  "map_data", "map_view", "roam", "tree_rules", "geo"):
+                  "map_data", "map_view", "roam", "tree_rules", "geo",
+                  "gallery", "controls"):
             sys.modules.pop(k, None)
         sys.path.insert(0, str(ROOT / "projects" / sub))
         try:
@@ -72,6 +74,17 @@ def main():
                         on_hands=lambda hands: got.__setitem__("earth", hands))
     ok &= check("earth num_hands=2", hd.num_hands == 2, hd.num_hands)
     ok &= check("earth 镜像", hd.mirror is True)
+
+    from projects.memory_gallery.detector import MemoryGalleryDetector
+    mg = MemoryGalleryDetector(
+        str(ROOT / "assets/hand_landmarker.task"),
+        on_hands=lambda hands, labels: got.__setitem__("gallery", (hands, labels)))
+    ok &= check("gallery num_hands=2", mg.num_hands == 2, mg.num_hands)
+    ok &= check("gallery cam 480x360", (mg.cam_w, mg.cam_h) == (480, 360))
+    ok &= check("gallery 镜像", mg.mirror is True)
+    mg.labels = ["Left"]
+    mg.on_hands(["h"], "frame")
+    ok &= check("gallery 回调带上 handedness", got.get("gallery") == (["h"], ["Left"]))
 
     print("[3] ModeHold 与原内联防抖逻辑等价")
     for k in ["flower_detector", "flower_rules", "paint_detector", "paint_rules",

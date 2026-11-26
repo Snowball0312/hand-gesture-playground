@@ -52,6 +52,23 @@ def ensure_model(model_path):
     return p
 
 
+def handedness_labels(result, n):
+    """从检测结果里取每只手的 Left/Right 标签，取不到的位置留空串。
+
+    模型是按“自拍镜像”的约定给标签的，所以 mirror=True 时标签就是用户自己
+    的左右手；反过来用例只要看标签与屏幕侧是否一致（HandSplitter 会学）。
+    """
+    out = [""] * n
+    hd = getattr(result, "handedness", None) or []
+    for i in range(min(n, len(hd))):
+        cats = hd[i]
+        if not cats:
+            continue
+        name = getattr(cats[0], "category_name", "") or ""
+        out[i] = name if name in ("Left", "Right") else ""
+    return out
+
+
 def draw_skeleton(frame, lm, color=(60, 220, 60)):
     """在 BGR 帧上画 21 点骨架，原地修改。"""
     h, w = frame.shape[:2]
@@ -103,6 +120,7 @@ class HandTracker(threading.Thread):
 
         self.last_infer_ms = 0.0
         self.fps = 0.0
+        self.labels = []             # 与最近一帧的 hands 一一对应：Left / Right / ""
         self.error = None            # 启动或运行失败时记录原因，供前端提示
         # 注意：名称不能叫 _stop。threading.Thread 内部有 _stop() 方法，
         # 用实例属性覆盖它会让线程结束后的 join() 抛 TypeError。
@@ -192,6 +210,7 @@ class HandTracker(threading.Thread):
             self.last_infer_ms = (time.perf_counter() - t0) * 1000
 
             hands = res.hand_landmarks if res.hand_landmarks else []
+            self.labels = handedness_labels(res, len(hands))
             if self.draw:
                 for lm in hands:
                     draw_skeleton(frame, lm)
