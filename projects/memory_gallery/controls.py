@@ -26,29 +26,69 @@ HAND_GRACE = 0.22          # 检测掉帧的宽限，过了才彻底停下
 CALM_TIME = 0.55           # 手停住多久后基准开始跟随
 
 # 左手环顾：死区、满增益位移、yaw/pitch 增益
-GAZE_DEAD = 0.0015
+# 增益比第一版整体降了一半：原来食指挪 10cm 画面就甩过去，很难停在想看的
+# 位置。现在小幅拖动只给 0.32 倍、大幅最多 0.90 倍，同时死区放到 0.002，
+# 手悬在空中的自然抖动不会带着画面漂。
+GAZE_DEAD = 0.0020
 GAZE_FULL = 0.030
-GAZE_YAW = 5.2
-GAZE_PITCH = 4.4
+GAZE_YAW = 3.4
+GAZE_PITCH = 2.8
+GAZE_MAX_STEP = 0.10       # 单帧转角上限（约 5.7°），坏帧不会把画面甩飞
 
 # 候选换人前要稳定这么久
 CAND_LOCK = 0.13
+
+# 相机软边界：离活动范围边缘还有 SOFT_ZONE 就开始减速
+SOFT_ZONE = 0.55
+
+# 近处淡出：卡高占屏高的比例超过这个区间就把卡片压暗
+NEAR_COVER = (0.58, 1.02)
+NEAR_FLOOR = 0.16
 
 
 def _clamp(v, lo, hi):
     return max(lo, min(hi, v))
 
 
+def soft_limit(step, room, zone=SOFT_ZONE):
+    """沿视线走 step 时按剩余空间压缩，越靠近边界推得越慢。
+
+    room 是到活动范围边缘还剩多少。用 smoothstep 收尾，到边界正好为 0，
+    所以手一直往前推是“逐渐停住”，而不是撞一下墙、速度被砍掉再顿一下。
+    """
+    if step <= 0.0:
+        return step
+    if room >= zone:
+        return step
+    if room <= 1e-4:
+        return 0.0
+    t = _clamp(room / zone, 0.0, 1.0)
+    return step * t * t * (3.0 - 2.0 * t)
+
+
+def near_fade(cover):
+    """卡片占屏高比例 → 不透明度。
+
+    站得太近时一张图会把整个视野糊死，什么都看不见。按占比压暗之后既还能
+    看清这张，也能透过它看到后面的空间。
+    """
+    lo, hi = NEAR_COVER
+    if cover <= lo:
+        return 1.0
+    t = _clamp((cover - lo) / (hi - lo), 0.0, 1.0)
+    return NEAR_FLOOR + (1.0 - NEAR_FLOOR) * (1.0 - t)
+
+
 def _gain(d, dead, full):
     """死区 + 非线性增益，返回位移量（和输入同量纲）。
 
-    小幅度拖动只给 0.4 倍增益，画面更稳；大幅度最多到 1.15 倍，转头跟得上。
+    小幅度拖动只给 0.42 倍增益，画面更稳；大幅度最多到 0.94 倍，转头跟得上。
     注意不能直接归一化成 0~1 再乘系数，那会把增益放大几十倍。
     """
     if d <= dead:
         return 0.0
     t = _clamp((d - dead) / (full - dead), 0.0, 1.0)
-    return (d - dead) * (0.4 + 0.75 * t)
+    return (d - dead) * (0.42 + 0.52 * t)
 
 
 def palm_scale(lm):
@@ -206,9 +246,12 @@ class GazeControl:
         if abs(dx) > 0.30 or abs(dy) > 0.28:
             return 0.0, 0.0      # 手刚被重新捕获，这一跳不是拖动
         # 按回调间隔归一，30fps 为基准，换机器时手感不会变
-        k = _clamp(dt / 0.033, 0.4, 2.2) if dt > 0 else 1.0
+        k = _clamp(dt / 0.033, 0.4, 1.8) if dt > 0 else 1.0
         yaw = GAZE_YAW * k * math.copysign(_gain(abs(dx), GAZE_DEAD, GAZE_FULL), dx)
         pitch = GAZE_PITCH * k * math.copysign(_gain(abs(dy), GAZE_DEAD, GAZE_FULL), dy)
+        # 再上一层硬上限：偶尔一帧关键点抖得厉害，也不至于把视角甩出去
+        yaw = _clamp(yaw, -GAZE_MAX_STEP, GAZE_MAX_STEP)
+        pitch = _clamp(pitch, -GAZE_MAX_STEP, GAZE_MAX_STEP)
         return yaw, pitch
 
 

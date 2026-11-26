@@ -20,7 +20,7 @@ from PyQt6.QtGui import (QColor, QFont, QImageReader, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
 from PyQt6.QtWidgets import QWidget
 
-from controls import GalleryControls
+from controls import GalleryControls, near_fade, soft_limit
 
 FOV_DEG = 52.0
 MAX_RADIUS = 2.55
@@ -28,6 +28,7 @@ CARD_ASPECT = 4.0 / 3.0
 CARD_WORLD_H = 1.35
 MAX_MOVE_SPEED = 3.0
 FOCUS_H = 0.60
+CANDIDATE_MIN_ALPHA = 0.34  # 淡到看不清的卡片不再参与准星候选
 
 
 def _clamp(v, lo, hi):
@@ -219,7 +220,8 @@ class GalleryWidget(QWidget):
             return
         items = [(c, (c.rect.x(), c.rect.y(), c.rect.width(), c.rect.height()), c.z)
                  for c in self._cards
-                 if c.rect.width() >= 26 and c.z > 0.55]
+                 if c.rect.width() >= 26 and c.z > 0.55
+                 and self._card_alpha(c) >= CANDIDATE_MIN_ALPHA]
         center = (self.width() / 2.0, self.height() / 2.0)
         self._candidate = self.ctrl.picker.update(
             items, center, time.perf_counter(),
@@ -228,9 +230,18 @@ class GalleryWidget(QWidget):
     def _card_alpha(self, card):
         if card.z <= 0.35:
             return 0.0
-        near = _clamp((card.z - 0.45) / 0.55, 0.0, 1.0)
+        # 太远：慢慢淡进视野
         far = _clamp((24.0 - card.z) / 6.0, 0.0, 1.0)
-        return near * far
+        # 太近：按“卡高占屏高的比例”淡出。离得越近画面占比越大，一张图会把
+        # 整个视野糊死，什么都看不见；压暗之后既还能看清这张，也能透过它看到
+        # 后面的空间。
+        cover = card.rect.height() / max(1.0, float(self.height()))
+        return far * near_fade(cover)
+
+    def _soft_step(self, step):
+        """沿视线走 step，靠近活动范围边缘时自动减速。"""
+        room = MAX_RADIUS - float(np.linalg.norm(self.pos))
+        return soft_limit(step, room)
 
     # ---------------- tick / movement ----------------
     def _tick(self):
@@ -260,12 +271,16 @@ class GalleryWidget(QWidget):
                 self.move_speed = 0.0
             if abs(self.move_speed) > 0.01:
                 _, _, forward = self._basis()
-                self.pos += forward * (self.move_speed * dt)
+                want = self.move_speed * dt
+                step = self._soft_step(want)
+                self.pos += forward * step
+                if abs(step) < abs(want) * 0.5:
+                    # 贴在软边界上：把残余速度泄掉，松手时不会有一下猛冲
+                    self.move_speed *= 0.82
                 n = float(np.linalg.norm(self.pos))
                 if n > MAX_RADIUS:
+                    # 兜底：斜着走时软限位仍可能溢出一点点
                     self.pos = self.pos * (MAX_RADIUS / n)
-                    if self.move_speed > 0:
-                        self.move_speed *= 0.4
 
             self._project_all()
             self._update_candidate()
@@ -377,7 +392,11 @@ class GalleryWidget(QWidget):
         else:
             # 远的先画，近的后画
             for card in sorted(visible, key=lambda c: c.z, reverse=True):
-                self._draw_card(p, card, card.rect, self._card_alpha(card),
+                a = self._card_alpha(card)
+                if card is self._candidate:
+                    # 准星压着的这张不要被近处淡出压暗，否则“指着它却看不清”
+                    a = max(a, 0.82)
+                self._draw_card(p, card, card.rect, a,
                                 candidate=(card is self._candidate))
             self._paint_reticle(p, self._candidate is not None)
 
@@ -593,7 +612,7 @@ class GalleryWidget(QWidget):
         if self._focus is None:
             # 滚轮直接沿视线推拉，作为没有摄像头时的兜底
             _, _, f = self._basis()
-            self.pos += f * (e.angleDelta().y() / 120.0) * 0.20
+            self.pos += f * self._soft_step((e.angleDelta().y() / 120.0) * 0.20)
             n = float(np.linalg.norm(self.pos))
             if n > MAX_RADIUS:
                 self.pos = self.pos * (MAX_RADIUS / n)

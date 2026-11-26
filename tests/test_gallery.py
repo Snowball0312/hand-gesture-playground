@@ -212,7 +212,7 @@ def test_gaze():
     moved = pinch_hand(dx=-0.20)
     yaw, pitch = g.update(moved, DT)
     check(yaw > 0, f"左手右拖 → 向右转（{yaw:+.3f}）")
-    check(yaw < 0.30, f"单帧转角没失控（{yaw:+.3f} rad）")
+    check(yaw < 0.06, f"单帧转角明显降下来了（{yaw:+.3f} rad，旧版约 0.08）")
     check(abs(pitch) < 1e-9, "纯横向拖动不影响俯仰")
 
     g.reset()
@@ -229,8 +229,45 @@ def test_gaze():
 
     g.reset()
     g.update(home, DT)
+    fast = pinch_hand(dx=-0.02)                       # 一帧挪了 0.20，幅度大到不合理
+    yaw, _ = g.update(fast, DT)
+    check(abs(yaw) <= C.GAZE_MAX_STEP + 1e-9,
+          f"单帧转角有硬上限（{yaw:+.3f} ≤ {C.GAZE_MAX_STEP}）")
+
+    g.reset()
+    g.update(home, DT)
     no_pinch = open_hand(dx=-0.20)
     check(g.update(no_pinch, DT) == (0.0, 0.0), "左手不捏合时不环顾")
+
+
+# ---------------------------------------------------------------- 相机边界
+def test_soft_limit():
+    print("\n[软着陆]")
+    step = 0.05
+    check(C.soft_limit(step, 1.00) == step, "离边界还远时不做限制")
+    check(abs(C.soft_limit(step, C.SOFT_ZONE) - step) < 1e-12, "刚进减速区几乎不减速")
+    check(C.soft_limit(step, 0.0) == 0.0, "贴到边界位移为 0，不撞墙")
+
+    # 单调：越往里越慢
+    vals = [C.soft_limit(step, r) for r in (0.50, 0.40, 0.30, 0.20, 0.10, 0.02)]
+    check(all(a > b for a, b in zip(vals, vals[1:])),
+          f"剩余空间越小走得越慢（{' > '.join(f'{v:.4f}' for v in vals)}）")
+    check(vals[1] > step * 0.7 and vals[-1] < step * 0.2, "两头分别是“几乎不限”和“几乎停住”")
+
+    # 后退不该被限制
+    check(C.soft_limit(-step, 0.0) == -step, "后退不受软边界影响")
+    check(C.soft_limit(0.0, 0.0) == 0.0, "零位移还是零")
+
+
+def test_near_fade():
+    print("\n[近处淡出]")
+    check(C.near_fade(0.30) == 1.0, "远处的卡片不受影响")
+    check(C.near_fade(C.NEAR_COVER[0]) == 1.0, "占比刚到阈值时还是全不透明")
+    check(abs(C.near_fade(C.NEAR_COVER[1]) - C.NEAR_FLOOR) < 1e-9,
+          f"糊到整屏时压到 {C.NEAR_FLOOR:.2f}")
+    mid = C.near_fade(0.87)                    # 相机顶到内圈时的典型占比
+    check(0.35 < mid < 0.85, f"顶到最近处仍有 {mid:.2f}，能看清但不遮死")
+    check(C.near_fade(2.0) >= C.NEAR_FLOOR, "占比再大也不会低过下限")
 
 
 # ---------------------------------------------------------------- 准星
@@ -304,6 +341,8 @@ def main():
     test_pinch_gate()
     test_pinch_thresholds()
     test_gaze()
+    test_soft_limit()
+    test_near_fade()
     test_reticle()
     test_controls_integration()
     print(f"\n全部通过：{passed} 项断言")
